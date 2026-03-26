@@ -1,0 +1,15 @@
+header#title-block-header .quarto-title-banner{
+  background-size: cover;
+  background-position: 100% 55%;
+  position: relative;
+}
+header#title-block-header .quarto-title-banner::before{
+  content:"";
+  position:absolute; inset:0;
+  background: rgba(0,0,0,.45);
+}
+#title-block-header .quarto-title .title,
+#title-block-header .quarto-title .subtitle{
+  position:relative; color:#fff;
+  text-shadow:0 2px 10px rgba(0,0,0,.6);
+}
