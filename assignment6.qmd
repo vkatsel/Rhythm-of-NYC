@@ -1,0 +1,251 @@
+---
+title: "The rhythm of NYC: how taxi behavior changes over the day"
+author: Vadym Katsel
+date: today
+toc: true
+format: 
+  html:
+    theme:
+      light: cosmo
+      dark: darkly
+    css: styles.css
+    title-block-banner: images/title-block-image.jpg
+    include-in-header: 
+      - text: |
+          <link rel="stylesheet" href="https://cdnjs.cloudflare.com/ajax/libs/font-awesome/6.4.0/css/all.min.css">
+  pdf: default 
+execute:
+  warning: false
+---
+
+```{r setup, include=FALSE}
+pacman::p_load(
+  arrow, 
+  tidyverse, 
+  fs, 
+  duckdb,
+  lubridate,
+  ggplot2,
+  plotly,
+  gt,
+  scales)
+
+data_path = "../nyc-taxi"
+
+con <- dbConnect(duckdb(), dbdir = "nyc.duckdb")
+
+dbExecute(
+  con,
+  sprintf("
+    CREATE VIEW IF NOT EXISTS trips AS
+    SELECT * FROM read_parquet('%s/**', hive_partitioning=1)
+  ", data_path)
+)
+
+trips <- tbl(con, "trips")
+```
+
+# <i class="fa-solid fa-bookmark"></i> Introduction
+
+New York City is one of the world's busiest cities. It has a complex and dynamic transportation system, with taxis playing a crucial role in the daily lives of its residents and visitors. Understanding the patterns of taxi usage can provide valuable insights into the city's rhythms and help improve transportation services.
+
+Today we'll analyze the [NYC Taxi & Limousine Commission (TLC) Trip Record Data](https://www1.nyc.gov/site/tlc/about/tlc-trip-record-data.page), exploring how taxi behavior changes over the course of the day.
+
+Using **DuckDB** for efficient data handling, **R tidyverse** tools for analysis and **R ggplot2** for visualization, we focus on three main questions:
+
+1.  **When does the city move most intensely?**\
+    By analyzing hourly ride counts, we identify the characteristic peaks and lows in taxi activity across a typical day.
+
+2.  **How do costs and tipping behaviors change through the day?**\
+    We examine average fares and tip rates to understand how passenger behavior varies between working hours and nightlife.
+
+3.  **Do weekends follow the same pattern as weekdays?**\
+    We compare weekday and weekend activity to uncover how New York’s pace and generosity shift when the workweek ends.
+
+Together, these insights illustrate how data can capture the pulse of a living city — its work, leisure, and generosity — all through the simple act of taking a taxi.
+
+# <i class="fa-solid fa-database"></i> Dataset overview
+
+To get the better understanding of the data provided, let's first take a look at a few rows of the dataset:
+
+```{r}
+#| echo: false
+#| tbl-cap: "A glimpse of the NYC taxi dataset"
+
+trips |>
+  head() |>
+  as_tibble() |>
+  gt()
+
+```
+
+There are a lot of things which might attract the attention, but we'll focus on the city movement primarily. The fields, that we are most interested are `pickup_datetime`, `total_amount` and `tip_amount`, as they are the most useful to see the general trends.
+
+# <i class="fa-solid fa-sun"></i> A morning starts with... A taxi!
+
+To understand the daily dynamics of urban movement, we first analyzed how the number of taxi trips changes by hour of the day.\
+Each trip record includes a pickup timestamp, allowing us to group rides by the hour and compute the **average number of trips per hour across all days**.
+
+```{r}
+#| echo: false
+#| fig-cap: "Average number of NYC taxi trips by hour of the day"
+
+trips_hourly <- trips |>
+  mutate(
+    date = as.Date(pickup_datetime),
+    hour = hour(pickup_datetime)
+  ) |>
+  group_by(date, hour) |>
+  summarise(day_trips = n()) |> 
+  group_by(hour) |>
+  summarise(avg_trips = mean(day_trips, na.rm = TRUE)) |>
+  arrange(hour) |>
+  as_tibble()
+
+trips_hourly |>
+  ggplot(aes(x=hour, y=avg_trips, color = avg_trips)) +
+  geom_line(size=1) +
+  geom_point(alpha = 0.7, size = 1.5) +
+  geom_smooth(method = "loess", se = FALSE, color = "darkorange", linetype = "dashed")+
+  labs(
+    x = "Hour of the day",
+    y = "Average number of trips",
+    title = "Average number of NYC taxi trips by hour of the day"
+  ) +
+  theme_minimal() + 
+  theme(
+    plot.title = element_text(face = "bold", size = 15),
+    plot.subtitle = element_text(size = 11, colour = "grey40"),
+  )
+```
+
+The plot reveals a clear daily rhythm in taxi usage. The number of trips starts to rise sharply in the early morning hours, peaking around 8-9 AM as people commute to work. After a slight dip during midday, there is another peak in the late afternoon around 5-6 PM, corresponding to the evening rush hour. Following this, the number of trips gradually declines through the evening and night, reaching its lowest point in the early hours of the morning.
+
+# <i class="fa-solid fa-money-bills"></i> Rush hours: more expensive, but not more generous
+
+Beyond the number of trips, the financial aspect of taxi rides also reveals interesting behavioral patterns.\
+Analyzing the **average total cost of trips** and the **average tip percentage** across each hour of the day gives us an opportunity to see how passengers' spending and tipping habits vary over time.
+
+```{r}
+#| echo: false
+#| fig-cap: "Average Cost and Tip Rate by Hour"
+
+costs_tips_hourly <- trips |>
+  mutate(
+    date = as.Date(pickup_datetime),
+    hour = hour(pickup_datetime),
+    tip_pct = tip_amount / total_amount * 100
+  ) |>
+  group_by(date, hour) |>
+  summarise(
+    mean_cost = mean(total_amount, na.rm = TRUE),
+    mean_tip = mean(tip_amount, na.rm = TRUE),
+    mean_tip_pct = mean(tip_pct, na.rm = TRUE)
+  ) |> 
+  group_by(hour) |>
+  summarise(
+    avg_cost = mean(mean_cost, na.rm = TRUE),
+    avg_tip = mean(mean_tip, na.rm = TRUE),
+    avg_tip_pct = mean(mean_tip_pct, na.rm = TRUE)
+  ) |>
+  arrange(hour) |>
+  as_tibble()
+
+k <- max(costs_tips_hourly$avg_cost, na.rm = TRUE) / max(costs_tips_hourly$avg_tip_pct, na.rm = TRUE)
+
+costs_tips_hourly |>
+  ggplot(aes(x = hour)) +
+  geom_col(aes(y = avg_cost, fill = "Average cost ($)"),
+           width = 0.9, alpha = 0.4) +
+  geom_line(aes(y = avg_tip_pct * k, color = "Average tip rate (%)"),
+            linewidth = 1.1) +
+  geom_point(aes(y = avg_tip_pct * k, color = "Average tip rate (%)"),
+             size = 1.8) +
+  scale_y_continuous(
+    name = "Average cost ($)",
+    sec.axis = sec_axis(~ . / k,
+                        name = "Average tip rate (%)",
+                        labels = label_number(accuracy = 1, suffix = "%"))
+  ) +
+  scale_fill_manual(values = c("Average cost ($)" = "lightblue")) +
+  scale_color_manual(values = c("Average tip rate (%)" = "darkblue")) +
+  labs(
+    title = "Average cost and tip rate by hour of the day",
+    subtitle = "Left axis: trip cost ($) | Right axis: tip rate (%)",
+    x = "Hour of the day",
+    fill = NULL,
+    color = NULL
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "top",
+    legend.text = element_text(size = 10),
+    plot.title = element_text(face = "bold", size = 15),
+    plot.subtitle = element_text(size = 11, colour = "grey40"),
+  )
+
+```
+
+The visualization shows that the **average trip cost** remains relatively stable throughout the day. The only slight increase can be observed in the early morning, which likely reflects longer rides (possibly from transport hubs like airports or remote workplaces).
+
+As for rush hours and late evenings, we can observe a bit different rhythms, which implies a peak in the morning rush hour and high tipping rate in the evening and early night. Higher tipping during the early night and late evening might be connected to people taking more of a leisure rides than just regular commuting.
+
+In general, it brings us to the conclusion that *while the cost of taxi trip remain relatively stable during the day, the tipping behavior actually depends on the context of the ride for the passenger*. There also can be observed a tendency that the price of a trip impacts the tip rate, though it needs a deeper analysis to be said with 100% confidence.
+
+# <i class="fa-solid fa-calendar-week"></i> Weekdays vs Weekends
+
+During the previous analysis we focused our attention primarily on workdays. Now it might be interesting to see the general tendency in rides for weekends.
+
+For this purpose we'll analyze the difference intaxi activity on weekends and weekdays.
+
+```{r}
+#| echo: false
+#| fig-cap: "Weekends vs Weekdays"
+
+trips_weekly <- trips |>
+  mutate(
+    date = as.Date(pickup_datetime),
+    hour = hour(pickup_datetime),
+    is_weekend = wday(pickup_datetime, week_start = 1) >= 6 
+  ) |>
+  group_by(date, hour, is_weekend) |>
+  summarise(day_trips = n()) |>
+  group_by(hour, is_weekend) |>
+  summarise(avg_trips = mean(day_trips)) |>
+  as_tibble()
+
+ggplot(trips_weekly, aes(x = hour, y = avg_trips, 
+                         color = if_else(is_weekend, "Weekend", "Weekday"))) +
+  geom_line(size = 1.2) +
+  geom_point(size = 1.5) +
+  scale_color_manual(values = c("Weekday" = "#0072B2", "Weekend" = "#E69F00")) +
+  labs(
+    title = "Weekend vs Weekday taxi activity",
+    subtitle = "Average number of trips by hour of the day",
+    x = "Hour",
+    y = "Average number of trips",
+    color = "Day type"
+  ) +
+  theme_minimal() +
+  theme(
+    legend.position = "top",
+    plot.title = element_text(face = "bold", size = 15),
+    plot.subtitle = element_text(size = 11, colour = "grey40"),
+  )
+
+
+```
+
+Now that we can see the whole picture, it can be concluded that weekends have approximately the same taxi activity compared to weekdays, though the quantity of rides is distributed a bit differently.
+
+We still end up with having **two peaks** pattern, although it's a bit shifted from the one we saw analyzing the general tendencies.
+
+The line of activity appear to approach the first peak later, as less people commute and choose more of a leisure rides. We also have a higher request for taxi during the early night and late evening. Talking about evening peak: it's also shifted to the later times, having an extreme of 30000 rides at approximately 12PM.
+
+# <i class="fa-solid fa-file-contract"></i> Conclusions
+
+As our analysis approaches it's end, we can summarize some conclusions from the things we observed:
+
+-   The daily rhythm of NYC taxi usage shows clear peaks during morning and evening rush hours, reflecting typical work commute patterns.
+-   While the average cost of taxi rides remains relatively stable throughout the day, tipping behavior varies depending on the context of a ride.
+-   Weekends exhibit a similar two-peak pattern in taxi activity, but with shifts in timing and increased activity during evening and night hours.
